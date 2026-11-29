@@ -37,6 +37,10 @@ private const val KSU_SCHEME = "ksu"
 private const val ICON_HOST = "icon"
 private const val INTERNAL_BLOB_DOWNLOAD_HOST = "blob-download.kernelsu.internal"
 
+private fun isTrustedWebUiNavigation(uri: Uri): Boolean =
+    uri.scheme.equals("https", ignoreCase = true) &&
+        uri.host.equals(WEB_DOMAIN, ignoreCase = true)
+
 private fun loadDownloadJs(context: Context): String {
     return context.assets.open("webview/download.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
 }
@@ -119,6 +123,32 @@ internal suspend fun prepareWebView(
 
             // WebViewClient
             webView.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                    if (url != null && !isTrustedWebUiNavigation(Uri.parse(url))) {
+                        view.stopLoading()
+                        view.removeJavascriptInterface("ksu")
+                        view.removeJavascriptInterface("ksu_download")
+                        webUIState.requestExit()
+                        return
+                    }
+                    super.onPageStarted(view, url, favicon)
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (!request.isForMainFrame || isTrustedWebUiNavigation(request.url)) return false
+
+                    val uri = request.url
+                    if (uri.scheme.equals("http", ignoreCase = true) ||
+                        uri.scheme.equals("https", ignoreCase = true)
+                    ) {
+                        runCatching {
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }
+                    }
+                    // Never keep the privileged JavaScript bridge attached to an external page.
+                    return true
+                }
+
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val url = request.url
 

@@ -123,6 +123,14 @@ static int reboot_handler_pre(struct kprobe *p, struct pt_regs *regs)
         struct ksu_install_fd_tw *tw;
         unsigned long arg4 = (unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);
 
+        /*
+         * The install magic is part of the public UAPI. Do not hand an
+         * identifiable KernelSU descriptor to arbitrary applications: only
+         * trusted control processes and UIDs already approved for SU need it.
+         */
+        if (!manager_or_root() && !allowed_for_su())
+            return 0;
+
         tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
         if (!tw)
             return 0;

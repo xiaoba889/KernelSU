@@ -36,11 +36,26 @@ on:
       - 'Cargo.lock'
       - 'Cargo.toml'
   workflow_dispatch:
+    inputs:
+      allow_temporary_signing:
+        description: 'Allow a disposable, non-upgradable test build when signing secrets are absent'
+        required: false
+        default: false
+        type: boolean
   workflow_call:
+    inputs:
+      allow_temporary_signing:
+        description: 'Allow a disposable, non-upgradable test build when signing secrets are absent'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
 
 jobs:
   # The certificate MUST be selected before the kernel module is built.
-  # A build without repository signing secrets uses a per-run throwaway key.
+  # PRs and explicitly requested manual test builds use a per-run throwaway key.
   generate-key:
     runs-on: ubuntu-latest
     outputs:
@@ -53,7 +68,7 @@ jobs:
       key_password: ${{ steps.sign.outputs.key_password }}
     steps:
       - name: Checkout package name configuration
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Read manager package name from Gradle
         id: package
@@ -81,10 +96,11 @@ jobs:
         id: sign
         shell: bash
         env:
-          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
-          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          PROD_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.KEYSTORE || '' }}
+          PROD_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.KEYSTORE_PASSWORD || '' }}
+          PROD_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.KEY_ALIAS || '' }}
+          PROD_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.KEY_PASSWORD || '' }}
+          ALLOW_TEMPORARY_SIGNING: ${{ inputs.allow_temporary_signing || false }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" != "pull_request" && -n "$PROD_KEYSTORE" && -n "$PROD_KEYSTORE_PASSWORD" && -n "$PROD_KEY_ALIAS" && -n "$PROD_KEY_PASSWORD" ]]; then
@@ -95,7 +111,11 @@ jobs:
             echo "mode=persistent" >> "$GITHUB_OUTPUT"
           else
             if [[ "$GITHUB_EVENT_NAME" != "pull_request" && ( -n "$PROD_KEYSTORE" || -n "$PROD_KEYSTORE_PASSWORD" || -n "$PROD_KEY_ALIAS" || -n "$PROD_KEY_PASSWORD" ) ]]; then
-              echo '::error::Set ALL four signing secrets (KEYSTORE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD), or none for an ephemeral CI build.'
+              echo '::error::Set all four signing secrets: KEYSTORE, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD.'
+              exit 1
+            fi
+            if [[ "$GITHUB_EVENT_NAME" != "pull_request" && "$ALLOW_TEMPORARY_SIGNING" != "true" ]]; then
+              echo '::error::Persistent signing secrets are required for non-PR builds. For a disposable manual test build, dispatch this workflow with allow_temporary_signing enabled.'
               exit 1
             fi
             KEY_ALIAS='ci-key'
@@ -113,7 +133,7 @@ jobs:
             echo "keystore=$(base64 -w 0 ci-key.jks)" >> "$GITHUB_OUTPUT"
             echo "keystore_password=$STORE_PASS" >> "$GITHUB_OUTPUT"
             echo "key_password=$STORE_PASS" >> "$GITHUB_OUTPUT"
-            echo '::warning::Using a NEW signing certificate for this run. Configure all four signing secrets for upgradable releases.'
+            echo '::warning::Using a disposable signing certificate. This APK cannot upgrade a build signed by another workflow run.'
           fi
 
           keytool -exportcert \
@@ -137,7 +157,6 @@ jobs:
       package_name: ${{ needs.generate-key.outputs.package_name }}
       expected_size: ${{ needs.generate-key.outputs.expected_size }}
       expected_hash: ${{ needs.generate-key.outputs.expected_hash }}
-    secrets: inherit
 
   build-ksuinit:
     uses: ./.github/workflows/ksuinit.yml
@@ -189,7 +208,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -200,10 +219,10 @@ jobs:
           TEMP_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
           TEMP_STORE_PASS: ${{ needs.generate-key.outputs.keystore_password }}
           TEMP_KEY_PASS: ${{ needs.generate-key.outputs.key_password }}
-          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
-          PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          PROD_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.KEYSTORE || '' }}
+          PROD_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.KEYSTORE_PASSWORD || '' }}
+          PROD_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.KEY_ALIAS || '' }}
+          PROD_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
           if [[ "$SIGN_MODE" == 'temporary' ]]; then
@@ -232,13 +251,13 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Setup Java
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 21
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@7ca78c16c887dc6c5f36fd6d0cb0f5c23d940e69 # v6
 
       - name: Build with Gradle
         run: |
@@ -249,13 +268,13 @@ jobs:
           fi
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: manager-gradle
           path: manager/app/build/outputs/apk/release/*.apk
 
       - name: Upload mappings
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ ( github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' )) || github.ref_type == 'tag' }}
         with:
           name: "mappings"
@@ -268,39 +287,42 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Setup need_upload
         id: need_upload
+        if: github.event_name != 'pull_request'
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
-          if [ ! -z "${{ secrets.BOT_TOKEN }}" ]; then
-            echo "UPLOAD=true" >> $GITHUB_OUTPUT
+          if [[ -n "$BOT_TOKEN" ]]; then
+            echo "UPLOAD=true" >> "$GITHUB_OUTPUT"
           else
-            echo "UPLOAD=false" >> $GITHUB_OUTPUT
+            echo "UPLOAD=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download gradle manager artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: manager-gradle
           path: artifacts/manager-gradle
 
       - name: Download arm64 ksud
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ksud-aarch64-linux-android
           path: artifacts/ksud-aarch64-linux-android
 
       - name: Download x86_64 ksud
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ksud-x86_64-linux-android
           path: artifacts/ksud-x86_64-linux-android
 
       - name: Download RISC-V ksud
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ksud-riscv64-linux-android
           path: artifacts/ksud-riscv64-linux-android
@@ -332,10 +354,10 @@ jobs:
           TEMP_KEYSTORE: ${{ needs.generate-key.outputs.keystore }}
           TEMP_STORE_PASS: ${{ needs.generate-key.outputs.keystore_password }}
           TEMP_KEY_PASS: ${{ needs.generate-key.outputs.key_password }}
-          PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
-          PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          PROD_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          PROD_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          PROD_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.KEYSTORE || '' }}
+          PROD_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.KEY_ALIAS || '' }}
+          PROD_STORE_PASS: ${{ github.event_name != 'pull_request' && secrets.KEYSTORE_PASSWORD || '' }}
+          PROD_KEY_PASS: ${{ github.event_name != 'pull_request' && secrets.KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
           if [[ "$SIGN_MODE" == 'temporary' ]]; then
@@ -368,7 +390,7 @@ jobs:
             --strip
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: manager
           path: dist/*.apk
@@ -384,7 +406,7 @@ jobs:
           TITLE: Manager
           BRANCH: ${{ github.ref_name }}
         run: |
-          if [ ! -z "${{ secrets.BOT_TOKEN }}" ]; then
+          if [[ -n "$BOT_TOKEN" ]]; then
             export VERSION=$(git rev-list --count HEAD)
             APK=$(find ./dist -name "*.apk")
             pip3 install telethon
